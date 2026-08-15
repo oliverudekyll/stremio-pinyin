@@ -25,7 +25,7 @@
     "dotenv": "^16.4.5",
     "express": "^4.18.2",
     "iconv-lite": "^0.6.3",
-    "pako": "^2.1.0",
+    "pako": "^3.0.1",
     "pinyin-pro": "^3.29.2",
     "sanitize-html": "^2.13.0",
     "stremio-addon-sdk": "^1.6.10"
