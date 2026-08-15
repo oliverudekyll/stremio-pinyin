@@ -317,6 +317,25 @@ test('Dual merge distinguishes lines: bold primary, marker, colored secondary [I
   );
 });
 
+test('Chinese merge inserts pinyin between hanzi and English', () => {
+  const main = [
+    { id: '1', startTime: '00:00:01,000', endTime: '00:00:04,000', text: '你好' }
+  ];
+  const trans = [
+    { id: '1', startTime: '00:00:01,000', endTime: '00:00:04,000', text: 'Hello' }
+  ];
+  const result = mergeSubtitles(main, trans, { mainLang: 'chi', transLang: 'eng' });
+  assert.strictEqual(result.length, 1);
+  const text = result[0].text;
+  assert.ok(text.includes('<b>你好</b>'), 'hanzi should be bold primary');
+  assert.ok(text.includes('nǐ hǎo'), 'pinyin with tones should be present');
+  assert.ok(text.includes('Hello'), 'English translation should be present');
+  const hanziIdx = text.indexOf('你好');
+  const pinyinIdx = text.indexOf('nǐ hǎo');
+  const engIdx = text.indexOf('Hello');
+  assert.ok(hanziIdx < pinyinIdx && pinyinIdx < engIdx, 'order should be hanzi → pinyin → english');
+});
+
 // ============================================================================
 // encoding.js — isCjkLanguage [Issue #1]
 // ============================================================================
@@ -387,7 +406,7 @@ test('Chinese UTF-8 text decodes correctly', () => {
 console.log('\n--- Manifest & subtitle output [Issue #5] ---');
 
 test('Manifest has correct id', () => {
-  assert.strictEqual(manifest.id, 'community.dualsubtitles');
+  assert.strictEqual(manifest.id, 'community.stremiopinyin');
 });
 
 test('Manifest resources includes subtitles', () => {

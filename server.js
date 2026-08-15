@@ -1,47 +1,69 @@
 #!/usr/bin/env node
 
 /**
- * Stremio Dual Subtitles Addon Server
+ * Stremio Pinyin Subtitles Addon Server
  * Serves the addon with configuration support, analytics, and subtitle caching.
  */
 
-const path = require('path');
-const express = require('express');
-const compression = require('compression');
-const { getRouter } = require('stremio-addon-sdk');
-const { debugServer, sanitizeForLogging } = require('./lib/debug');
-const { 
-  trackPageView, 
-  trackInstall, 
-  trackSubtitleRequest, 
+require("dotenv").config();
+
+const path = require("path");
+const express = require("express");
+const compression = require("compression");
+const { getRouter } = require("stremio-addon-sdk");
+const { debugServer, sanitizeForLogging } = require("./lib/debug");
+const {
+  trackPageView,
+  trackInstall,
+  trackSubtitleRequest,
   trackSubtitleServed,
   getAnalyticsSummary,
-  getPublicStats 
-} = require('./lib/analytics');
-const { generateStatsHTML, generatePrivacyHTML, generateErrorHTML } = require('./lib/templates');
-const { builder, manifest, getSubtitle, subtitlesHandler, generateDynamicSubtitle } = require('./addon');
-const generateLandingHTML = require('./landingTemplate');
-const { parseLangCode } = require('./languages');
+  getPublicStats,
+} = require("./lib/analytics");
+const { generateStatsHTML, generatePrivacyHTML, generateErrorHTML } = require("./lib/templates");
+const {
+  builder,
+  manifest,
+  getSubtitle,
+  subtitlesHandler,
+  generateDynamicSubtitle,
+} = require("./addon");
+const generateLandingHTML = require("./landingTemplate");
+const { parseLangCode } = require("./languages");
 
 // Configuration
-const PORT = process.env.PORT || 7000;
-const HOST = process.env.HOST || '0.0.0.0';
+const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || "0.0.0.0";
 
-// Get external URL for manifest
+// Get external URL for manifest / install links.
+// Prefer EXTERNAL_URL. For local hosts, always use http + explicit port —
+// Stremio fails on https://localhost (no port) which browsers sometimes invent.
 function getExternalUrl(req) {
   if (process.env.EXTERNAL_URL) {
-    return process.env.EXTERNAL_URL;
+    return process.env.EXTERNAL_URL.replace(/\/$/, "");
   }
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-  const host = req.headers['x-forwarded-host'] || req.headers.host;
-  return `${protocol}://${host}`;
+
+  const hostHeader = req.headers["x-forwarded-host"] || req.headers.host || "";
+  const hostname = hostHeader.split(":")[0] || "127.0.0.1";
+  const isLocal =
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]";
+
+  if (isLocal) {
+    return `http://127.0.0.1:${PORT}`;
+  }
+
+  const protocol = req.headers["x-forwarded-proto"] || req.protocol || "http";
+  return `${protocol}://${hostHeader}`;
 }
 
 // Get client IP
 function getClientIP(req) {
-  return (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')
+  return (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "")
     .toString()
-    .split(',')[0]
+    .split(",")[0]
     .trim();
 }
 
@@ -50,7 +72,7 @@ function getManifestWithLogo(req) {
   const baseUrl = getExternalUrl(req);
   return {
     ...manifest,
-    logo: manifest.logo.startsWith('http') ? manifest.logo : `${baseUrl}${manifest.logo}`
+    logo: manifest.logo.startsWith("http") ? manifest.logo : `${baseUrl}${manifest.logo}`,
   };
 }
 
@@ -65,10 +87,10 @@ app.use(express.json());
 
 // CORS middleware
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  if (req.method === 'OPTIONS') {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Headers", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  if (req.method === "OPTIONS") {
     return res.sendStatus(200);
   }
   next();
@@ -77,7 +99,7 @@ app.use((req, res, next) => {
 // Request logging
 app.use((req, res, next) => {
   const start = Date.now();
-  res.on('finish', () => {
+  res.on("finish", () => {
     const duration = Date.now() - start;
     debugServer.log(`${req.method} ${req.path} - ${res.statusCode} (${duration}ms)`);
   });
@@ -85,10 +107,12 @@ app.use((req, res, next) => {
 });
 
 // Serve static files with caching
-app.use(express.static(path.join(__dirname, 'public'), {
-  maxAge: '1d',
-  etag: true
-}));
+app.use(
+  express.static(path.join(__dirname, "public"), {
+    maxAge: "1d",
+    etag: true,
+  }),
+);
 
 // Basic rate limiter (per IP)
 const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS || 60000);
@@ -97,10 +121,10 @@ const rateLimitStore = new Map();
 
 app.use((req, res, next) => {
   // Skip rate limiting for static files and health check
-  if (req.path.startsWith('/logo') || req.path === '/health') {
+  if (req.path.startsWith("/logo") || req.path === "/health") {
     return next();
   }
-  
+
   const ip = getClientIP(req);
   const now = Date.now();
 
@@ -119,7 +143,7 @@ app.use((req, res, next) => {
   if (entry.count >= RATE_LIMIT_MAX) {
     const baseUrl = getExternalUrl(req);
     const manifestWithLogo = getManifestWithLogo(req);
-    res.status(429).send(generateErrorHTML(429, 'Too many requests', baseUrl, manifestWithLogo));
+    res.status(429).send(generateErrorHTML(429, "Too many requests", baseUrl, manifestWithLogo));
     return;
   }
 
@@ -132,23 +156,23 @@ app.use((req, res, next) => {
 // ============================================================================
 
 // Analytics tracking endpoint
-app.post('/api/track', (req, res) => {
+app.post("/api/track", (req, res) => {
   try {
     const { event, page, mainLang, transLang, contentType } = req.body;
     const ip = getClientIP(req);
-    
+
     switch (event) {
-      case 'pageView':
+      case "pageView":
         trackPageView(ip, page);
         break;
-      case 'install':
+      case "install":
         trackInstall(ip, mainLang, transLang);
         break;
-      case 'subtitleRequest':
+      case "subtitleRequest":
         trackSubtitleRequest(mainLang, transLang, contentType);
         break;
     }
-    
+
     res.json({ success: true });
   } catch (error) {
     res.json({ success: false });
@@ -156,23 +180,30 @@ app.post('/api/track', (req, res) => {
 });
 
 // Public stats API (for landing page auto-refresh)
-app.get('/api/stats/public', async (req, res) => {
+app.get("/api/stats/public", async (req, res) => {
   try {
     const stats = await getPublicStats();
     // Edge-cache for 30s — keeps Vercel CPU near zero for popular pages
-    res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=30, stale-while-revalidate=60');
+    res.setHeader("Cache-Control", "public, max-age=10, s-maxage=30, stale-while-revalidate=60");
     res.json(stats);
   } catch (error) {
-    res.json({ totalSubtitlesServed: 0, totalInstalls: 0, totalPageViews: 0, uniqueVisitors: 0, topPairs: [], live: false });
+    res.json({
+      totalSubtitlesServed: 0,
+      totalInstalls: 0,
+      totalPageViews: 0,
+      uniqueVisitors: 0,
+      topPairs: [],
+      live: false,
+    });
   }
 });
 
 // Health check endpoint
-app.get('/health', (req, res) => {
-  res.json({ 
-    status: 'ok', 
+app.get("/health", (req, res) => {
+  res.json({
+    status: "ok",
     version: manifest.version,
-    uptime: process.uptime()
+    uptime: process.uptime(),
   });
 });
 
@@ -181,49 +212,56 @@ app.get('/health', (req, res) => {
 // ============================================================================
 
 // Landing/configuration page
-app.get('/', (req, res) => {
-  res.redirect('/configure');
+app.get("/", (req, res) => {
+  res.redirect("/configure");
 });
 
-app.get('/configure', async (req, res) => {
+app.get("/configure", async (req, res) => {
   const baseUrl = getExternalUrl(req);
   const manifestWithLogo = getManifestWithLogo(req);
   let publicStats;
   try {
     publicStats = await getPublicStats();
   } catch (_) {
-    publicStats = { totalSubtitlesServed: 0, totalInstalls: 0, totalPageViews: 0, uniqueVisitors: 0, topPairs: [], live: false };
+    publicStats = {
+      totalSubtitlesServed: 0,
+      totalInstalls: 0,
+      totalPageViews: 0,
+      uniqueVisitors: 0,
+      topPairs: [],
+      live: false,
+    };
   }
   const html = generateLandingHTML(manifestWithLogo, baseUrl, publicStats);
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(html);
 });
 
 // Analytics dashboard (protected with secret key)
-app.get('/stats', async (req, res) => {
+app.get("/stats", async (req, res) => {
   const analyticsSecret = process.env.ANALYTICS_SECRET;
-  
+
   // If secret is set, require it in query parameter
   if (analyticsSecret && req.query.key !== analyticsSecret) {
     const baseUrl = getExternalUrl(req);
     const manifestWithLogo = getManifestWithLogo(req);
-    return res.status(401).send(generateErrorHTML(401, 'Unauthorized', baseUrl, manifestWithLogo));
+    return res.status(401).send(generateErrorHTML(401, "Unauthorized", baseUrl, manifestWithLogo));
   }
-  
+
   const baseUrl = getExternalUrl(req);
   const manifestWithLogo = getManifestWithLogo(req);
   const stats = await getAnalyticsSummary();
   const html = generateStatsHTML(stats, baseUrl, manifestWithLogo);
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(html);
 });
 
 // Privacy policy
-app.get('/privacy', (req, res) => {
+app.get("/privacy", (req, res) => {
   const baseUrl = getExternalUrl(req);
   const manifestWithLogo = getManifestWithLogo(req);
   const html = generatePrivacyHTML(baseUrl, manifestWithLogo);
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(html);
 });
 
@@ -232,7 +270,7 @@ app.get('/privacy', (req, res) => {
 // ============================================================================
 
 // robots.txt
-app.get('/robots.txt', (req, res) => {
+app.get("/robots.txt", (req, res) => {
   const baseUrl = getExternalUrl(req);
   const robotsTxt = `User-agent: *
 Allow: /
@@ -246,14 +284,14 @@ Disallow: /subs/
 
 Sitemap: ${baseUrl}/sitemap.xml
 `;
-  res.setHeader('Content-Type', 'text/plain');
+  res.setHeader("Content-Type", "text/plain");
   res.send(robotsTxt);
 });
 
 // sitemap.xml
-app.get('/sitemap.xml', (req, res) => {
+app.get("/sitemap.xml", (req, res) => {
   const baseUrl = getExternalUrl(req);
-  const today = new Date().toISOString().split('T')[0];
+  const today = new Date().toISOString().split("T")[0];
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
@@ -269,7 +307,7 @@ app.get('/sitemap.xml', (req, res) => {
     <priority>0.5</priority>
   </url>
 </urlset>`;
-  res.setHeader('Content-Type', 'application/xml');
+  res.setHeader("Content-Type", "application/xml");
   res.send(sitemap);
 });
 
@@ -278,80 +316,95 @@ app.get('/sitemap.xml', (req, res) => {
 // ============================================================================
 
 // Serve cached subtitles (legacy/backup)
-app.get('/subtitles/:filename', (req, res) => {
+app.get("/subtitles/:filename", (req, res) => {
   const filename = req.params.filename;
-  const cacheKey = filename.replace('.srt', '');
-  
+  const cacheKey = filename.replace(".srt", "");
+
   const content = getSubtitle(cacheKey);
-  
+
   if (!content) {
     debugServer.warn(`Subtitle not found in cache: ${cacheKey}`);
-    return res.status(404).send('Subtitle not found or expired');
+    return res.status(404).send("Subtitle not found or expired");
   }
-  
+
   trackSubtitleServed();
-  
-  res.setHeader('Content-Type', 'text/srt; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=21600');
-  res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+
+  res.setHeader("Content-Type", "text/srt; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=21600");
+  res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
   res.send(content);
 });
 
 // Dynamic subtitle generation (serverless-compatible)
 // URL format: /subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:transSubId.srt
-app.get('/subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:transSubId.srt', async (req, res) => {
-  const { type, imdbId, season, episode, mainLang, transLang, mainSubId, transSubId } = req.params;
+app.get(
+  "/subs/:type/:imdbId/:season/:episode/:mainLang/:transLang/:mainSubId/:transSubId.srt",
+  async (req, res) => {
+    const { type, imdbId, season, episode, mainLang, transLang, mainSubId, transSubId } =
+      req.params;
 
-  // Optional video matching params (forwarded as query-string by the
-  // subtitles handler). These help OpenSubtitles pick the right
-  // release variant for the specific video.
-  const videoParams = {
-    filename: req.query && req.query.filename ? req.query.filename : undefined,
-    videoSize: req.query && req.query.videoSize ? req.query.videoSize : undefined,
-    videoHash: req.query && req.query.videoHash ? req.query.videoHash : undefined
-  };
-  
-  debugServer.log(`Dynamic subtitle request: ${type}/${imdbId} ${mainLang}+${transLang}`);
-  
-  try {
-    const content = await generateDynamicSubtitle(
-      type, imdbId, season, episode, mainLang, transLang, mainSubId, transSubId, videoParams
-    );
-    
-    if (!content) {
-      debugServer.warn('Could not generate dynamic subtitle');
-      return res.status(404).send('Subtitle generation failed');
+    // Optional video matching params (forwarded as query-string by the
+    // subtitles handler). These help OpenSubtitles pick the right
+    // release variant for the specific video.
+    const videoParams = {
+      filename: req.query && req.query.filename ? req.query.filename : undefined,
+      videoSize: req.query && req.query.videoSize ? req.query.videoSize : undefined,
+      videoHash: req.query && req.query.videoHash ? req.query.videoHash : undefined,
+    };
+
+    debugServer.log(`Dynamic subtitle request: ${type}/${imdbId} ${mainLang}+${transLang}`);
+
+    try {
+      const content = await generateDynamicSubtitle(
+        type,
+        imdbId,
+        season,
+        episode,
+        mainLang,
+        transLang,
+        mainSubId,
+        transSubId,
+        videoParams,
+      );
+
+      if (!content) {
+        debugServer.warn("Could not generate dynamic subtitle");
+        return res.status(404).send("Subtitle generation failed");
+      }
+
+      trackSubtitleServed();
+
+      res.setHeader("Content-Type", "text/srt; charset=utf-8");
+      // s-maxage tells Vercel's edge to cache for 6h; stale-while-revalidate
+      // lets a stale copy serve while we regenerate in the background.
+      // The function only runs again every 6h per (URL, edge node), which
+      // is the single biggest Active CPU saving on this addon.
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=3600, s-maxage=21600, stale-while-revalidate=86400",
+      );
+      res.setHeader("Content-Disposition", `inline; filename="dual_${mainLang}_${transLang}.srt"`);
+      res.send(content);
+    } catch (error) {
+      debugServer.error("Dynamic subtitle error:", error.message);
+      res.status(500).send("Internal server error");
     }
-    
-    trackSubtitleServed();
-
-    res.setHeader('Content-Type', 'text/srt; charset=utf-8');
-    // s-maxage tells Vercel's edge to cache for 6h; stale-while-revalidate
-    // lets a stale copy serve while we regenerate in the background.
-    // The function only runs again every 6h per (URL, edge node), which
-    // is the single biggest Active CPU saving on this addon.
-    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=21600, stale-while-revalidate=86400');
-    res.setHeader('Content-Disposition', `inline; filename="dual_${mainLang}_${transLang}.srt"`);
-    res.send(content);
-  } catch (error) {
-    debugServer.error('Dynamic subtitle error:', error.message);
-    res.status(500).send('Internal server error');
-  }
-});
+  },
+);
 
 // Configuration-specific configure page (redirect to main configure)
-app.get('/:config/configure', (req, res) => {
-  res.redirect('/configure');
+app.get("/:config/configure", (req, res) => {
+  res.redirect("/configure");
 });
 
 // Configuration-specific manifest
-app.get('/:config/manifest.json', (req, res) => {
+app.get("/:config/manifest.json", (req, res) => {
   try {
     const configParam = decodeURIComponent(req.params.config);
-    const [mainLang, transLang] = configParam.split('|');
-    
+    const [mainLang, transLang] = configParam.split("|");
+
     if (!mainLang || !transLang) {
-      return res.status(400).json({ error: 'Invalid configuration' });
+      return res.status(400).json({ error: "Invalid configuration" });
     }
 
     const mainCode = parseLangCode(mainLang);
@@ -363,26 +416,26 @@ app.get('/:config/manifest.json', (req, res) => {
       ...manifest,
       id: `${manifest.id}.${mainCode}.${transCode}`,
       name: `${manifest.name} (${mainCode.toUpperCase()}+${transCode.toUpperCase()})`,
-      logo: manifest.logo.startsWith('http') ? manifest.logo : `${baseUrl}${manifest.logo}`,
+      logo: manifest.logo.startsWith("http") ? manifest.logo : `${baseUrl}${manifest.logo}`,
       behaviorHints: {
         ...manifest.behaviorHints,
-        configurationRequired: false
-      }
+        configurationRequired: false,
+      },
     };
 
     res.json(configuredManifest);
   } catch (error) {
-    debugServer.error('Error generating manifest:', sanitizeForLogging(error.message));
-    res.status(500).json({ error: 'Internal server error' });
+    debugServer.error("Error generating manifest:", sanitizeForLogging(error.message));
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 // Configuration-specific subtitles handler
-app.get('/:config/subtitles/:type/:id/:extra?.json', async (req, res) => {
+app.get("/:config/subtitles/:type/:id/:extra?.json", async (req, res) => {
   try {
     const configParam = decodeURIComponent(req.params.config);
-    const [mainLang, transLang] = configParam.split('|');
-    
+    const [mainLang, transLang] = configParam.split("|");
+
     if (!mainLang || !transLang) {
       return res.status(400).json({ subtitles: [] });
     }
@@ -392,20 +445,22 @@ app.get('/:config/subtitles/:type/:id/:extra?.json', async (req, res) => {
 
     const config = {
       mainLang,
-      transLang
+      transLang,
     };
 
     trackSubtitleRequest(parseLangCode(mainLang), parseLangCode(transLang), type, id);
-    debugServer.log(`Subtitle request: ${type}/${id}, langs: ${parseLangCode(mainLang)}+${parseLangCode(transLang)}`);
+    debugServer.log(
+      `Subtitle request: ${type}/${id}, langs: ${parseLangCode(mainLang)}+${parseLangCode(transLang)}`,
+    );
 
     const result = await subtitlesHandler({ type, id, extra, config });
-    
+
     // Replace placeholder URL with actual server URL
     const baseUrl = getExternalUrl(req);
     if (result.subtitles) {
-      result.subtitles = result.subtitles.map(sub => ({
+      result.subtitles = result.subtitles.map((sub) => ({
         ...sub,
-        url: sub.url.replace('{{ADDON_URL}}', baseUrl)
+        url: sub.url.replace("{{ADDON_URL}}", baseUrl),
       }));
     }
 
@@ -415,10 +470,13 @@ app.get('/:config/subtitles/:type/:id/:extra?.json', async (req, res) => {
     // CPU saving for popular titles. We use a short max-age for the
     // browser/Stremio (so config changes propagate fast) but a longer
     // s-maxage on the edge.
-    res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=3600, stale-while-revalidate=21600');
+    res.setHeader(
+      "Cache-Control",
+      "public, max-age=600, s-maxage=3600, stale-while-revalidate=21600",
+    );
     res.json(result);
   } catch (error) {
-    debugServer.error('Error handling subtitle request:', sanitizeForLogging(error.message));
+    debugServer.error("Error handling subtitle request:", sanitizeForLogging(error.message));
     res.json({ subtitles: [] });
   }
 });
@@ -434,7 +492,7 @@ function parseExtra(extraStr) {
   // that appear *before a known key= sequence*.
   const normalized = extraStr.replace(
     /\.(?=(?:videoHash|videoSize|filename|imdbId|season|episode)=)/g,
-    '&'
+    "&",
   );
 
   // Now we can safely parse via URLSearchParams (handles URL encoding
@@ -448,7 +506,7 @@ function parseExtra(extraStr) {
 }
 
 // Default manifest (without config - redirects to configure)
-app.get('/manifest.json', (req, res) => {
+app.get("/manifest.json", (req, res) => {
   const manifestWithLogo = getManifestWithLogo(req);
   res.json(manifestWithLogo);
 });
@@ -465,15 +523,15 @@ app.use(getRouter(addonInterface));
 app.use((req, res) => {
   const baseUrl = getExternalUrl(req);
   const manifestWithLogo = getManifestWithLogo(req);
-  res.status(404).send(generateErrorHTML(404, 'Page not found', baseUrl, manifestWithLogo));
+  res.status(404).send(generateErrorHTML(404, "Page not found", baseUrl, manifestWithLogo));
 });
 
 // Error handling
 app.use((err, req, res, next) => {
-  debugServer.error('Server error:', sanitizeForLogging(err && err.message ? err.message : err));
+  debugServer.error("Server error:", sanitizeForLogging(err && err.message ? err.message : err));
   const baseUrl = getExternalUrl(req);
   const manifestWithLogo = getManifestWithLogo(req);
-  res.status(500).send(generateErrorHTML(500, 'Internal server error', baseUrl, manifestWithLogo));
+  res.status(500).send(generateErrorHTML(500, "Internal server error", baseUrl, manifestWithLogo));
 });
 
 // ============================================================================
@@ -483,9 +541,9 @@ app.use((err, req, res, next) => {
 // Start server only if not running on Vercel (Vercel handles this automatically)
 if (!process.env.VERCEL) {
   app.listen(PORT, HOST, () => {
-    debugServer.log('Dual Subtitles Addon Started');
+    debugServer.log("Dual Subtitles Addon Started");
     debugServer.log(`Local: http://localhost:${PORT}/configure`);
-    debugServer.log(`Network: http://${HOST === '0.0.0.0' ? '<your-ip>' : HOST}:${PORT}/configure`);
+    debugServer.log(`Network: http://${HOST === "0.0.0.0" ? "<your-ip>" : HOST}:${PORT}/configure`);
     debugServer.log(`Manifest: http://localhost:${PORT}/manifest.json`);
     debugServer.log(`Analytics: http://localhost:${PORT}/stats`);
   });

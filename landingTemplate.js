@@ -434,6 +434,13 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
       font-weight: 700;
       margin-bottom: 4px;
     }
+
+    .preview-pinyin {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      letter-spacing: 0.02em;
+    }
     
     .preview-secondary {
       font-size: 14px;
@@ -1117,8 +1124,9 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
         
         <div class="preview-box">
           <div class="preview-label">Live Preview</div>
-          <div class="preview-primary" id="previewPrimary">Hello, how are you today?</div>
-          <div class="preview-secondary" id="previewSecondary">Merhaba, bugün nasılsın?</div>
+          <div class="preview-primary" id="previewPrimary">你好，今天怎么样？</div>
+          <div class="preview-pinyin" id="previewPinyin">nǐ hǎo, jīn tiān zěn me yàng?</div>
+          <div class="preview-secondary" id="previewSecondary">Hello, how are you today?</div>
         </div>
         
         <button type="button" class="btn btn-primary" onclick="installAddon()">
@@ -1137,6 +1145,11 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
           </svg>
           Copy Manifest URL
         </button>
+
+        <p style="margin-top:12px;font-size:13px;color:var(--text-muted);line-height:1.5;">
+          Local install tip: if Install fails, use <b>Copy Manifest URL</b>, then in Stremio open Addons and paste into <b>Addon Repository URL</b>.
+          Must be <code>http://127.0.0.1:3000/...</code> (not https, not localhost).
+        </p>
       </form>
       
       <div class="trust-badges">
@@ -1354,14 +1367,6 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
   <script>
     const BASE_URL = '${baseUrl}';
     
-    const langMap = {
-      'tr': 'Turkish [tur]', 'en': 'English [eng]', 'es': 'Spanish [spa]',
-      'fr': 'French [fre]', 'de': 'German [ger]', 'it': 'Italian [ita]',
-      'pt': 'Portuguese [por]', 'ru': 'Russian [rus]', 'ja': 'Japanese [jpn]',
-      'ko': 'Korean [kor]', 'zh': 'Chinese (Simplified) [chi]', 'ar': 'Arabic [ara]',
-      'hi': 'Hindi [hin]', 'pl': 'Polish [pol]', 'nl': 'Dutch [dut]'
-    };
-    
     const previewTexts = {
       'English [eng]': 'Hello, how are you today?',
       'Turkish [tur]': 'Merhaba, bugün nasılsın?',
@@ -1442,19 +1447,23 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
       'default': 'Hello, how are you today?'
     };
     
-    // Detect browser language
-    const browserLang = (navigator.language || '').split('-')[0].toLowerCase();
-    const detectedLang = langMap[browserLang];
+    // Set defaults: Chinese + English for pinyin learning
+    document.getElementById('mainLang').value = 'Chinese (Simplified) [chi]';
+    document.getElementById('transLang').value = 'English [eng]';
     
-    // Set defaults
-    document.getElementById('mainLang').value = 'English [eng]';
-    document.getElementById('transLang').value = detectedLang && detectedLang !== 'English [eng]' ? detectedLang : 'Turkish [tur]';
-    
-    // Update preview - both primary and secondary
+    const pinyinPreview = {
+      'Chinese (Simplified) [chi]': 'nǐ hǎo, jīn tiān zěn me yàng?',
+      'Chinese (Traditional) [zht]': 'nǐ hǎo, jīn tiān zěn me yàng?',
+      'default': ''
+    };
+
+    // Update preview - hanzi, pinyin, secondary
     function updatePreview() {
       const main = document.getElementById('mainLang').value;
       const trans = document.getElementById('transLang').value;
       document.getElementById('previewPrimary').textContent = previewTexts[main] || previewTexts['default'];
+      document.getElementById('previewPinyin').textContent = pinyinPreview[main] || pinyinPreview['default'];
+      document.getElementById('previewPinyin').style.display = pinyinPreview[main] ? '' : 'none';
       document.getElementById('previewSecondary').textContent = previewTexts[trans] || previewTexts['default'];
     }
     
@@ -1467,12 +1476,16 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
       const trans = encodeURIComponent(document.getElementById('transLang').value);
       return BASE_URL + '/' + main + '|' + trans + '/manifest.json';
     }
+
+    function isLocalHttpUrl(url) {
+      return /^http:\\/\\/(127\\.0\\.0\\.1|localhost)(:\\d+)?\\//i.test(url);
+    }
     
     function showToast(msg) {
       const t = document.getElementById('toast');
       t.textContent = msg;
       t.classList.add('show');
-      setTimeout(() => t.classList.remove('show'), 3000);
+      setTimeout(() => t.classList.remove('show'), 4000);
     }
     
     function installAddon() {
@@ -1491,6 +1504,20 @@ function generateLandingHTML(manifest, baseUrl, publicStats) {
       }).catch(() => {});
       
       const url = getConfigUrl();
+
+      // Stremio's stremio:// handler often turns local URLs into
+      // https://127.0.0.1/... (drops the port). Paste the http URL instead.
+      if (isLocalHttpUrl(url)) {
+        navigator.clipboard.writeText(url).then(() => {
+          showToast('Copied manifest URL — paste it in Stremio → Addons → Addon Repository URL');
+        }).catch(() => {
+          showToast('Copy this URL into Stremio Addons: ' + url);
+        });
+        // Keep http:// inside the deep link so some Stremio builds preserve the port
+        window.location.href = 'stremio://' + url;
+        return;
+      }
+
       window.location.href = 'stremio://' + url.replace(/^https?:\\/\\//, '');
     }
     

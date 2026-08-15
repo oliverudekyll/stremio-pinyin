@@ -1,23 +1,63 @@
 /**
- * Stremio Dual Subtitles Addon
- * Fetches subtitles from OpenSubtitles and merges two languages into one file.
- * Perfect for language learners who want to see both original and translation.
+ * Stremio Pinyin Subtitles Addon
+ * Fetches Chinese + English subtitles and merges them with pinyin into one track.
  */
 
-const path = require('path');
-const { addonBuilder } = require('stremio-addon-sdk');
-const axios = require('axios');
-const pako = require('pako');
-const sanitize = require('sanitize-html');
-const { debugServer, sanitizeForLogging } = require('./lib/debug');
+const path = require("path");
+const { addonBuilder } = require("stremio-addon-sdk");
+const axios = require("axios");
+const pako = require("pako");
+const sanitize = require("sanitize-html");
+const { pinyin } = require("pinyin-pro");
+const { debugServer, sanitizeForLogging } = require("./lib/debug");
+
+const HAS_HANZI = /[\u4e00-\u9fff]/;
+
+/**
+ * Convert hanzi text to pinyin with tone marks. Returns null if no Chinese.
+ */
+function toPinyin(text) {
+  if (!text || !HAS_HANZI.test(text)) return null;
+  try {
+    return pinyin(text, { toneType: "symbol", type: "string" });
+  } catch (error) {
+    debugServer.warn("Pinyin conversion failed:", sanitizeForLogging(error.message));
+    return null;
+  }
+}
+
+/**
+ * Build cue text: hanzi (+ pinyin when Chinese) (+ English/secondary).
+ */
+function formatTripleCue(mainText, transText) {
+  const encMain = htmlEncodeSrt(mainText);
+  const lines = [`<b>${encMain}</b>`];
+
+  const mainPinyin = toPinyin(mainText);
+  if (mainPinyin) lines.push(htmlEncodeSrt(mainPinyin));
+
+  if (transText) {
+    const encTrans = htmlEncodeSrt(transText);
+    lines.push(
+      `\u203a <i><font color="${DUAL_SUB_TRANS_COLOR}">${encTrans}</font></i>`,
+    );
+    // If Chinese is the secondary line (unusual config), still add pinyin under it
+    if (!mainPinyin) {
+      const transPinyin = toPinyin(transText);
+      if (transPinyin) lines.push(htmlEncodeSrt(transPinyin));
+    }
+  }
+
+  return lines.join("\n");
+}
 /**
  * Simple SRT parser (more reliable than external libraries)
  */
 function parseTimestampLine(line) {
-  if (!line || typeof line !== 'string') return null;
-  if (!line.includes('-->')) return null;
+  if (!line || typeof line !== "string") return null;
+  if (!line.includes("-->")) return null;
 
-  const timePattern = '(\\d{1,2}:\\d{2}:\\d{2}[,.]\\d{1,3})';
+  const timePattern = "(\\d{1,2}:\\d{2}:\\d{2}[,.]\\d{1,3})";
   const match = line.match(new RegExp(`^\\s*${timePattern}\\s*-->\\s*${timePattern}`));
   if (!match) return null;
 
@@ -26,12 +66,12 @@ function parseTimestampLine(line) {
 
   return {
     startTime: msToSrtTime(startMs),
-    endTime: msToSrtTime(endMs)
+    endTime: msToSrtTime(endMs),
   };
 }
 
 function parseSrtSimple(srtText) {
-  const lines = srtText.trim().split('\n');
+  const lines = srtText.trim().split("\n");
   const subtitles = [];
   let current = null;
   let pendingId = null;
@@ -41,7 +81,7 @@ function parseSrtSimple(srtText) {
       current &&
       current.startTime &&
       current.endTime &&
-      typeof current.text === 'string' &&
+      typeof current.text === "string" &&
       current.text.trim()
     ) {
       subtitles.push(current);
@@ -67,7 +107,7 @@ function parseSrtSimple(srtText) {
         id: pendingId || String(subtitles.length + 1),
         startTime: timing.startTime,
         endTime: timing.endTime,
-        text: ''
+        text: "",
       };
       pendingId = null;
       continue;
@@ -76,7 +116,7 @@ function parseSrtSimple(srtText) {
     // Cue IDs are optional in the wild. If the *next* line is a
     // timestamp, treat the current line as the cue id (even if it's not
     // numeric, e.g. VTT named IDs).
-    const nextLine = i + 1 < lines.length ? lines[i + 1].trim() : '';
+    const nextLine = i + 1 < lines.length ? lines[i + 1].trim() : "";
     if (parseTimestampLine(nextLine)) {
       if (current) pushCurrent();
       pendingId = line;
@@ -87,7 +127,7 @@ function parseSrtSimple(srtText) {
     if (!current) continue;
 
     // Otherwise it's text
-    if (current.text) current.text += '\n';
+    if (current.text) current.text += "\n";
     current.text += line;
   }
 
@@ -102,37 +142,37 @@ function parseSrtSimple(srtText) {
  */
 function formatSrtSimple(subtitles) {
   const lines = [];
-  
+
   for (let i = 0; i < subtitles.length; i++) {
     const sub = subtitles[i];
     lines.push(String(i + 1));
     lines.push(`${sub.startTime} --> ${sub.endTime}`);
     lines.push(sub.text);
-    lines.push('');
+    lines.push("");
   }
-  
-  return lines.join('\n');
+
+  return lines.join("\n");
 }
 
-const { decodeSubtitleBuffer, getLanguageAliases, isCjkLanguage } = require('./encoding');
+const { decodeSubtitleBuffer, getLanguageAliases, isCjkLanguage } = require("./encoding");
 const {
   languageMap,
   getLanguageOptions,
   extractBrowserLanguage,
   parseLangCode,
-  getLanguageName
-} = require('./languages');
-const { alignAndMatch } = require('./lib/syncEngine');
-const { generateCandidatePairs } = require('./lib/sourceSelection');
+  getLanguageName,
+} = require("./languages");
+const { alignAndMatch } = require("./lib/syncEngine");
+const { generateCandidatePairs } = require("./lib/sourceSelection");
 
 // Optional video-matching parameters (forwarded from Stremio extras).
 // These help OpenSubtitles pick the right release variant for the exact
 // video file the user is playing.
-const VIDEO_PARAM_KEYS = ['filename', 'videoSize', 'videoHash'];
+const VIDEO_PARAM_KEYS = ["filename", "videoSize", "videoHash"];
 
 function normalizeVideoParams(params = {}) {
   const normalized = {};
-  if (!params || typeof params !== 'object') return normalized;
+  if (!params || typeof params !== "object") return normalized;
 
   for (const key of VIDEO_PARAM_KEYS) {
     let value = params[key];
@@ -167,48 +207,43 @@ const QUALITY_GATE_THRESHOLD = 0.85;
 const MAX_PAIR_ATTEMPTS = 3;
 
 // Configuration
-const ADDON_NAME = process.env.ADDON_NAME || 'Dual Subtitles';
-const ADDON_VERSION = '1.0.0';
-
-
+const ADDON_NAME = process.env.ADDON_NAME || "Stremio Pinyin";
+const ADDON_VERSION = "0.1.0";
 
 // Create addon manifest
 const manifest = {
-  id: 'community.dualsubtitles',
+  id: "community.stremiopinyin",
   version: ADDON_VERSION,
   name: ADDON_NAME,
-  description: 'Watch movies and series with dual subtitles - see two languages simultaneously for better language learning!',
-  resources: ['subtitles'],
-  types: ['movie', 'series'],
-  idPrefixes: ['tt'],
+  description:
+    "Chinese subtitles with pinyin and English in parallel — hanzi, pinyin, and translation on one track.",
+  resources: ["subtitles"],
+  types: ["movie", "series"],
+  idPrefixes: ["tt"],
   catalogs: [],
-  logo: '/logo.png',
+  logo: "/logo.png",
   behaviorHints: {
     configurable: true,
-    configurationRequired: true
-  },
-  stremioAddonsConfig: {
-    issuer: 'https://stremio-addons.net',
-    signature: 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMTI4Q0JDLUhTMjU2In0..0dhMmLAGB8GgrgR0k_QVag.QvSVlwg-SctRXOgQgdIhydZx55LSndygGe4uCb2VrwGzHfQm5hyH0j3BxQOMrMZWuBxFkMkVYt9QF4jNx6yyffbx1ub8KJCjnKl9SfBCkI9aFk9RrD7T0FbuPurxIbrd.OH-8gvJWWzw6O7QtreVs_w'
+    configurationRequired: true,
   },
   config: [
     {
-      key: 'mainLang',
-      type: 'select',
-      title: 'Primary Language (Audio/Learning Language)',
+      key: "mainLang",
+      type: "select",
+      title: "Primary Language (Chinese / learning language)",
       options: getLanguageOptions(),
       required: true,
-      default: 'English [eng]'
+      default: "Chinese (Simplified) [chi]",
     },
     {
-      key: 'transLang',
-      type: 'select',
-      title: 'Secondary Language (Your Native Language)',
+      key: "transLang",
+      type: "select",
+      title: "Secondary Language (English / translation)",
       options: getLanguageOptions(),
       required: true,
-      default: 'Turkish [tur]'
-    }
-  ]
+      default: "English [eng]",
+    },
+  ],
 };
 
 const builder = new addonBuilder(manifest);
@@ -219,7 +254,7 @@ async function fetchWithRetry(url, options = {}, retries = 2, backoffMs = 500) {
   } catch (error) {
     const status = error && error.response ? error.response.status : null;
     if (retries > 0 && (status === 429 || status === 469 || status === 503 || status === 504)) {
-      await new Promise(resolve => setTimeout(resolve, backoffMs));
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
       return fetchWithRetry(url, options, retries - 1, backoffMs * 2);
     }
     throw error;
@@ -232,7 +267,7 @@ async function fetchWithRetry(url, options = {}, retries = 2, backoffMs = 500) {
 async function fetchAllSubtitles(imdbId, type, season = null, episode = null, videoParams = {}) {
   let apiUrl = `https://opensubtitles-v3.strem.io/subtitles/${type}/tt${imdbId}`;
 
-  if (type === 'series' && season && episode) {
+  if (type === "series" && season && episode) {
     apiUrl += `:${season}:${episode}`;
   }
 
@@ -242,25 +277,27 @@ async function fetchAllSubtitles(imdbId, type, season = null, episode = null, vi
   if (normalizedVideoParams.filename) {
     queryParams.push(`filename=${encodeURIComponent(normalizedVideoParams.filename)}`);
   }
-  if (normalizedVideoParams.videoSize) queryParams.push(`videoSize=${normalizedVideoParams.videoSize}`);
-  if (normalizedVideoParams.videoHash) queryParams.push(`videoHash=${normalizedVideoParams.videoHash}`);
-  
+  if (normalizedVideoParams.videoSize)
+    queryParams.push(`videoSize=${normalizedVideoParams.videoSize}`);
+  if (normalizedVideoParams.videoHash)
+    queryParams.push(`videoHash=${normalizedVideoParams.videoHash}`);
+
   if (queryParams.length > 0) {
-    apiUrl += `/${queryParams.join('&')}`;
+    apiUrl += `/${queryParams.join("&")}`;
   }
-  
-  apiUrl += '.json';
+
+  apiUrl += ".json";
 
   try {
     const response = await fetchWithRetry(apiUrl, { timeout: 15000 });
-    
+
     if (!response.data || !response.data.subtitles || response.data.subtitles.length === 0) {
       return null;
     }
 
     return response.data.subtitles;
   } catch (error) {
-    debugServer.error('Error fetching subtitles:', sanitizeForLogging(error.message));
+    debugServer.error("Error fetching subtitles:", sanitizeForLogging(error.message));
     return null;
   }
 }
@@ -272,7 +309,7 @@ function filterSubtitlesByLanguage(allSubtitles, languageId) {
   if (!allSubtitles) return null;
 
   const codesToMatch = getLanguageAliases(languageId);
-  const langSubs = allSubtitles.filter(sub => codesToMatch.includes(sub.lang));
+  const langSubs = allSubtitles.filter((sub) => codesToMatch.includes(sub.lang));
 
   if (langSubs.length === 0) return null;
 
@@ -284,7 +321,7 @@ function filterSubtitlesByLanguage(allSubtitles, languageId) {
     url: sub.url,
     lang: sub.lang,
     langName: languageMap[sub.lang] || sub.lang,
-    downloads: sub.downloads || (langSubs.length - idx)
+    downloads: sub.downloads || langSubs.length - idx,
   }));
 }
 
@@ -294,25 +331,25 @@ function filterSubtitlesByLanguage(allSubtitles, languageId) {
 async function fetchSubtitleContent(url, languageCode = null) {
   try {
     const response = await fetchWithRetry(url, {
-      responseType: 'arraybuffer',
+      responseType: "arraybuffer",
       timeout: 15000,
-      maxContentLength: 5 * 1024 * 1024 // 5MB limit
+      maxContentLength: 5 * 1024 * 1024, // 5MB limit
     });
 
     // Skip forced subtitles — they only contain signs/songs, not full dialogue
-    const disposition = response.headers && response.headers['content-disposition'];
-    if (disposition && disposition.toLowerCase().includes('forced')) {
+    const disposition = response.headers && response.headers["content-disposition"];
+    if (disposition && disposition.toLowerCase().includes("forced")) {
       return null;
     }
 
     let buffer = Buffer.from(response.data);
 
     // Handle gzip compressed files
-    if (url.endsWith('.gz') || (buffer.length > 2 && buffer[0] === 0x1f && buffer[1] === 0x8b)) {
+    if (url.endsWith(".gz") || (buffer.length > 2 && buffer[0] === 0x1f && buffer[1] === 0x8b)) {
       try {
         buffer = Buffer.from(pako.ungzip(buffer));
       } catch (e) {
-        debugServer.error('Error decompressing gzip:', sanitizeForLogging(e.message));
+        debugServer.error("Error decompressing gzip:", sanitizeForLogging(e.message));
         return null;
       }
     }
@@ -320,7 +357,7 @@ async function fetchSubtitleContent(url, languageCode = null) {
     const text = decodeSubtitleBuffer(buffer, languageCode);
     return text;
   } catch (error) {
-    debugServer.error('Error fetching subtitle:', sanitizeForLogging(error.message));
+    debugServer.error("Error fetching subtitle:", sanitizeForLogging(error.message));
     return null;
   }
 }
@@ -338,7 +375,7 @@ function parseTimeToMs(timeString) {
   const hours = parseInt(match[1], 10);
   const minutes = parseInt(match[2], 10);
   const seconds = parseInt(match[3], 10);
-  const ms = match[4].padEnd(3, '0');
+  const ms = match[4].padEnd(3, "0");
   const milliseconds = parseInt(ms, 10);
   return (hours * 3600 + minutes * 60 + seconds) * 1000 + milliseconds;
 }
@@ -348,7 +385,7 @@ function parseTimeToMs(timeString) {
  * Strips WEBVTT header, style blocks, and adds numeric cue IDs if missing.
  */
 function normalizeVttToSrt(text) {
-  const lines = text.split('\n');
+  const lines = text.split("\n");
   const output = [];
   let cueIndex = 0;
   let inHeader = true;
@@ -359,26 +396,31 @@ function normalizeVttToSrt(text) {
     const line = lines[i].trim();
 
     if (inHeader) {
-      if (line === '' || line.startsWith('WEBVTT') || line.startsWith('Kind:') ||
-          line.startsWith('Language:') || line.startsWith('NOTE')) {
+      if (
+        line === "" ||
+        line.startsWith("WEBVTT") ||
+        line.startsWith("Kind:") ||
+        line.startsWith("Language:") ||
+        line.startsWith("NOTE")
+      ) {
         continue;
       }
       inHeader = false;
     }
 
-    if (line.startsWith('STYLE') || line.startsWith('::cue')) {
+    if (line.startsWith("STYLE") || line.startsWith("::cue")) {
       inStyleBlock = true;
       continue;
     }
     if (inStyleBlock) {
-      if (line === '') inStyleBlock = false;
+      if (line === "") inStyleBlock = false;
       continue;
     }
 
-    if (line.includes('-->')) {
+    if (line.includes("-->")) {
       cueIndex++;
-      const normalized = line.replace(/\./g, ',');
-      output.push('');
+      const normalized = line.replace(/\./g, ",");
+      output.push("");
       output.push(String(cueIndex));
       output.push(normalized);
       expectTimestamp = false;
@@ -386,7 +428,7 @@ function normalizeVttToSrt(text) {
     }
 
     // Skip VTT numeric cue identifiers (a number line right before a timestamp)
-    if (/^\d+$/.test(line) && i + 1 < lines.length && lines[i + 1].includes('-->')) {
+    if (/^\d+$/.test(line) && i + 1 < lines.length && lines[i + 1].includes("-->")) {
       continue;
     }
 
@@ -394,50 +436,47 @@ function normalizeVttToSrt(text) {
     expectTimestamp = false;
   }
 
-  return output.join('\n');
+  return output.join("\n");
 }
 
 /**
  * Parse SRT text into subtitle objects. Also handles VTT input.
  */
 function parseSrt(srtText) {
-  if (!srtText || typeof srtText !== 'string') return null;
+  if (!srtText || typeof srtText !== "string") return null;
 
   try {
     // Normalize line endings
-    srtText = srtText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    
+    srtText = srtText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
     // Remove BOM if present
-    if (srtText.charCodeAt(0) === 0xFEFF) {
+    if (srtText.charCodeAt(0) === 0xfeff) {
       srtText = srtText.substring(1);
     }
 
     // Detect and convert VTT format
     const trimmed = srtText.trimStart();
-    if (trimmed.startsWith('WEBVTT')) {
+    if (trimmed.startsWith("WEBVTT")) {
       srtText = normalizeVttToSrt(srtText);
     }
-    
+
     // Normalize period-separated timestamps to comma-separated for the parser
-    srtText = srtText.replace(
-      /(\d{1,2}:\d{2}:\d{2})\.(\d{1,3})/g,
-      '$1,$2'
-    );
-    
+    srtText = srtText.replace(/(\d{1,2}:\d{2}:\d{2})\.(\d{1,3})/g, "$1,$2");
+
     // Use simple parser
     const parsed = parseSrtSimple(srtText);
-    
+
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
 
     // Filter out ads
-    const adKeywords = ['OpenSubtitles.org', 'OpenSubtitles.com', 'osdb.link', 'Advertise your'];
-    const filtered = parsed.filter(sub => 
-      !adKeywords.some(keyword => (sub.text || '').includes(keyword))
+    const adKeywords = ["OpenSubtitles.org", "OpenSubtitles.com", "osdb.link", "Advertise your"];
+    const filtered = parsed.filter(
+      (sub) => !adKeywords.some((keyword) => (sub.text || "").includes(keyword)),
     );
 
     return filtered;
   } catch (error) {
-    debugServer.error('Error parsing SRT:', sanitizeForLogging(error.message));
+    debugServer.error("Error parsing SRT:", sanitizeForLogging(error.message));
     return null;
   }
 }
@@ -450,7 +489,7 @@ function msToSrtTime(ms) {
   const minutes = Math.floor((ms % 3600000) / 60000);
   const seconds = Math.floor((ms % 60000) / 1000);
   const milliseconds = ms % 1000;
-  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')},${String(milliseconds).padStart(3, '0')}`;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")},${String(milliseconds).padStart(3, "0")}`;
 }
 
 /**
@@ -458,23 +497,23 @@ function msToSrtTime(ms) {
  * For CJK languages, joins without spaces to avoid breaking character flow.
  */
 function joinSubtitleLines(text, langCode) {
-  if (!text) return '';
+  if (!text) return "";
   const cjk = isCjkLanguage(langCode);
-  return text.replace(/\r?\n|\r/g, cjk ? '' : ' ').trim();
+  return text.replace(/\r?\n|\r/g, cjk ? "" : " ").trim();
 }
 
 /** Escape text embedded in SRT HTML tags (avoid breaking markup / injection). */
 function htmlEncodeSrt(text) {
-  if (!text) return '';
+  if (!text) return "";
   return String(text)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 /** Muted color for secondary line; players that ignore <font> still have <b> + › marker. */
-const DUAL_SUB_TRANS_COLOR = '#94a3b8';
+const DUAL_SUB_TRANS_COLOR = "#94a3b8";
 
 /**
  * Merge two subtitle arrays into one, aligning the secondary track to the
@@ -499,9 +538,8 @@ const DUAL_SUB_TRANS_COLOR = '#94a3b8';
  * @param {boolean}     [options.enableDrift=true]
  */
 function mergeSubtitles(mainSubs, transSubs, options = {}) {
-  const opts = typeof options === 'number'
-    ? { matchThresholdMs: Math.max(options, 1500) }
-    : options;
+  const opts =
+    typeof options === "number" ? { matchThresholdMs: Math.max(options, 1500) } : options;
 
   const {
     mainLang = null,
@@ -509,7 +547,7 @@ function mergeSubtitles(mainSubs, transSubs, options = {}) {
     matchThresholdMs = 1500,
     allowMultiTrans = true,
     enableOffset = true,
-    enableDrift = true
+    enableDrift = true,
   } = opts;
 
   const mainTimed = [];
@@ -535,11 +573,11 @@ function mergeSubtitles(mainSubs, transSubs, options = {}) {
     enableDrift,
     matchThreshold: matchThresholdMs,
     allowMultiTrans,
-    log: msg => debugServer.log(sanitizeForLogging(msg))
+    log: (msg) => debugServer.log(sanitizeForLogging(msg)),
   });
   const { matches } = alignment;
 
-  const transJoiner = isCjkLanguage(transLang) ? '' : ' ';
+  const transJoiner = isCjkLanguage(transLang) ? "" : " ";
   const mergedSubs = [];
 
   for (let mi = 0; mi < mainTimed.length; mi++) {
@@ -547,7 +585,7 @@ function mergeSubtitles(mainSubs, transSubs, options = {}) {
 
     const cleanMainText = joinSubtitleLines(
       sanitize(mainSub.text, { allowedTags: [], allowedAttributes: {} }),
-      mainLang
+      mainLang,
     );
     if (!cleanMainText) continue;
 
@@ -560,21 +598,18 @@ function mergeSubtitles(mainSubs, transSubs, options = {}) {
         if (!t) continue;
         const piece = joinSubtitleLines(
           sanitize(t.text, { allowedTags: [], allowedAttributes: {} }),
-          transLang
+          transLang,
         );
         if (piece) transParts.push(piece);
       }
       if (transParts.length > 0) {
         const cleanTransText = transParts.join(transJoiner);
-        const encMain = htmlEncodeSrt(cleanMainText);
-        const encTrans = htmlEncodeSrt(cleanTransText);
-        mergedText =
-          `<b>${encMain}</b>\n\u203a <i><font color="${DUAL_SUB_TRANS_COLOR}">${encTrans}</font></i>`;
+        mergedText = formatTripleCue(cleanMainText, cleanTransText);
       }
     }
 
     if (mergedText === undefined) {
-      mergedText = `<b>${htmlEncodeSrt(cleanMainText)}</b>`;
+      mergedText = formatTripleCue(cleanMainText, null);
     }
 
     if (!mergedText) continue;
@@ -583,26 +618,26 @@ function mergeSubtitles(mainSubs, transSubs, options = {}) {
       id: mainSub.id,
       startTime: mainSub.startTime,
       endTime: mainSub.endTime,
-      text: mergedText
+      text: mergedText,
     });
   }
 
   // Backwards compatible: callers that used `mergeSubtitles` as a plain
   // array still iterate / .length / spread it as before. Quality-gate
   // callers can read alignment metrics from non-enumerable properties.
-  Object.defineProperty(mergedSubs, 'matchRate', {
+  Object.defineProperty(mergedSubs, "matchRate", {
     value: alignment.matchRate || 0,
-    enumerable: false
+    enumerable: false,
   });
-  Object.defineProperty(mergedSubs, 'alignment', {
+  Object.defineProperty(mergedSubs, "alignment", {
     value: {
       offsetMs: alignment.offsetMs,
       drift: alignment.drift,
       localAnchors: alignment.localAnchors,
       matchedCount: matches.size,
-      mainCount: mainTimed.length
+      mainCount: mainTimed.length,
     },
-    enumerable: false
+    enumerable: false,
   });
   return mergedSubs;
 }
@@ -616,7 +651,7 @@ function formatSrt(subtitleArray) {
   try {
     return formatSrtSimple(subtitleArray);
   } catch (error) {
-    debugServer.error('Error formatting SRT:', sanitizeForLogging(error.message));
+    debugServer.error("Error formatting SRT:", sanitizeForLogging(error.message));
     return null;
   }
 }
@@ -639,7 +674,7 @@ function storeSubtitle(key, srtContent) {
 
   subtitleCache.set(key, {
     content: srtContent,
-    timestamp: now
+    timestamp: now,
   });
 
   return key;
@@ -651,12 +686,12 @@ function storeSubtitle(key, srtContent) {
 function getSubtitle(key) {
   const entry = subtitleCache.get(key);
   if (!entry) return null;
-  
+
   if (Date.now() - entry.timestamp > CACHE_TTL) {
     subtitleCache.delete(key);
     return null;
   }
-  
+
   return entry.content;
 }
 
@@ -697,12 +732,12 @@ async function selectAndMergeBestPair(candidatePairs, mainLang, transLang) {
     const pair = candidatePairs[i];
     debugServer.log(
       `Pair attempt ${i + 1}/${attempts}: main=${pair.main.id} trans=${pair.trans.id} ` +
-      `source=${pair.source} sameGroup=${pair.sameGroup} g=${pair.group}`
+        `source=${pair.source} sameGroup=${pair.sameGroup} g=${pair.group}`,
     );
 
     const [mainParsed, transParsed] = await Promise.all([
       getParsed(pair.main, mainLang),
-      getParsed(pair.trans, transLang)
+      getParsed(pair.trans, transLang),
     ]);
     if (!mainParsed || mainParsed.length === 0) {
       debugServer.warn(`  main subtitle ${pair.main.id} unparsable, skipping`);
@@ -713,7 +748,10 @@ async function selectAndMergeBestPair(candidatePairs, mainLang, transLang) {
       continue;
     }
 
-    const merged = mergeSubtitles(mainParsed, transParsed, { mainLang, transLang });
+    const merged = mergeSubtitles(mainParsed, transParsed, {
+      mainLang,
+      transLang,
+    });
     const matchRate = merged && merged.matchRate != null ? merged.matchRate : 0;
     debugServer.log(`  match rate: ${(matchRate * 100).toFixed(1)}%`);
 
@@ -725,7 +763,7 @@ async function selectAndMergeBestPair(candidatePairs, mainLang, transLang) {
         mainSub: pair.main,
         transSub: pair.trans,
         attempts: i + 1,
-        passedGate: matchRate >= QUALITY_GATE_THRESHOLD
+        passedGate: matchRate >= QUALITY_GATE_THRESHOLD,
       };
     }
     if (matchRate >= QUALITY_GATE_THRESHOLD) {
@@ -737,8 +775,8 @@ async function selectAndMergeBestPair(candidatePairs, mainLang, transLang) {
   if (best) {
     debugServer.log(
       `Selected pair: main=${best.mainSub.id} trans=${best.transSub.id} ` +
-      `matchRate=${(best.matchRate * 100).toFixed(1)}% attempts=${best.attempts} ` +
-      `passedGate=${best.passedGate}`
+        `matchRate=${(best.matchRate * 100).toFixed(1)}% attempts=${best.attempts} ` +
+        `passedGate=${best.passedGate}`,
     );
   }
   return best;
@@ -746,11 +784,11 @@ async function selectAndMergeBestPair(candidatePairs, mainLang, transLang) {
 
 // Subtitle handler function
 async function subtitlesHandler({ type, id, extra, config }) {
-  debugServer.log('Subtitle request:', sanitizeForLogging({ type, id }));
+  debugServer.log("Subtitle request:", sanitizeForLogging({ type, id }));
 
   // Get configured languages
-  const mainLangRaw = config?.mainLang || 'English [eng]';
-  const transLangRaw = config?.transLang || 'Turkish [tur]';
+  const mainLangRaw = config?.mainLang || "Chinese (Simplified) [chi]";
+  const transLangRaw = config?.transLang || "English [eng]";
 
   const mainLang = parseLangCode(mainLangRaw);
   const transLang = parseLangCode(transLangRaw);
@@ -759,7 +797,7 @@ async function subtitlesHandler({ type, id, extra, config }) {
 
   // Prevent same language selection
   if (mainLang === transLang) {
-    debugServer.warn('Error: Same language selected for both');
+    debugServer.warn("Error: Same language selected for both");
     return { subtitles: [] };
   }
 
@@ -768,8 +806,8 @@ async function subtitlesHandler({ type, id, extra, config }) {
   let season = extra?.season;
   let episode = extra?.episode;
 
-  if (imdbId.includes(':')) {
-    const parts = imdbId.split(':');
+  if (imdbId.includes(":")) {
+    const parts = imdbId.split(":");
     imdbId = parts[0];
     if (parts.length >= 3) {
       season = season || parts[1];
@@ -777,10 +815,10 @@ async function subtitlesHandler({ type, id, extra, config }) {
     }
   }
 
-  imdbId = imdbId.replace('tt', '');
+  imdbId = imdbId.replace("tt", "");
 
   if (!imdbId) {
-    debugServer.warn('No valid IMDB ID');
+    debugServer.warn("No valid IMDB ID");
     return { subtitles: [] };
   }
 
@@ -789,16 +827,16 @@ async function subtitlesHandler({ type, id, extra, config }) {
     const videoParams = {
       filename: extra?.filename,
       videoSize: extra?.videoSize,
-      videoHash: extra?.videoHash
+      videoHash: extra?.videoHash,
     };
     const videoQuery = serializeVideoParams(videoParams);
 
     // Fetch all subtitles
-    debugServer.log('Fetching subtitles from OpenSubtitles...');
+    debugServer.log("Fetching subtitles from OpenSubtitles...");
     const allSubtitles = await fetchAllSubtitles(imdbId, type, season, episode, videoParams);
 
     if (!allSubtitles) {
-      debugServer.warn('No subtitles found');
+      debugServer.warn("No subtitles found");
       return { subtitles: [] };
     }
 
@@ -816,7 +854,7 @@ async function subtitlesHandler({ type, id, extra, config }) {
 
     debugServer.log(
       `Built ${candidatePairs.length} candidate pair(s); ` +
-      `same-group: ${candidatePairs.filter(p => p.sameGroup).length}`
+        `same-group: ${candidatePairs.filter((p) => p.sameGroup).length}`,
     );
 
     // CPU-cheap path: do NOT fetch / parse / merge here. Just publish
@@ -829,35 +867,36 @@ async function subtitlesHandler({ type, id, extra, config }) {
     const dynamicParams = [
       type,
       imdbId,
-      season || '0',
-      episode || '0',
+      season || "0",
+      episode || "0",
       mainLang,
       transLang,
       best.main.id,
-      best.trans.id
-    ].join('/');
+      best.trans.id,
+    ].join("/");
 
-    const finalSubtitles = [{
-      id: `dual-${best.main.id}-${best.trans.id}`,
-      url: `{{ADDON_URL}}/subs/${dynamicParams}.srt${videoQuery ? `?${videoQuery}` : ''}`,
-      lang: mainLang,
-      SubtitlesName:
-        `Dual (${mainLang.toUpperCase()}+${transLang.toUpperCase()}) - ` +
-        `${getLanguageName(mainLang)} + ${getLanguageName(transLang)}`
-    }];
+    const finalSubtitles = [
+      {
+        id: `dual-${best.main.id}-${best.trans.id}`,
+        url: `{{ADDON_URL}}/subs/${dynamicParams}.srt${videoQuery ? `?${videoQuery}` : ""}`,
+        lang: mainLang,
+        SubtitlesName:
+          `Pinyin (${mainLang.toUpperCase()}+${transLang.toUpperCase()}) - ` +
+          `${getLanguageName(mainLang)} + pinyin + ${getLanguageName(transLang)}`,
+      },
+    ];
 
     debugServer.log(
       `Selected pair (no merge): main=${best.main.id} trans=${best.trans.id} ` +
-      `source=${best.source} sameGroup=${best.sameGroup}`
+        `source=${best.source} sameGroup=${best.sameGroup}`,
     );
 
     return {
       subtitles: finalSubtitles,
-      cacheMaxAge: 6 * 3600
+      cacheMaxAge: 6 * 3600,
     };
-
   } catch (error) {
-    debugServer.error('Error in subtitle handler:', sanitizeForLogging(error.message));
+    debugServer.error("Error in subtitle handler:", sanitizeForLogging(error.message));
     return { subtitles: [] };
   }
 }
@@ -881,15 +920,20 @@ async function generateDynamicSubtitle(
   transLang,
   mainSubId,
   transSubId,
-  videoParams = {}
+  videoParams = {},
 ) {
-  debugServer.log('Dynamic subtitle generation:', { type, imdbId, mainLang, transLang });
+  debugServer.log("Dynamic subtitle generation:", {
+    type,
+    imdbId,
+    mainLang,
+    transLang,
+  });
 
   const videoCacheFragment = serializeVideoParams(videoParams);
   const cacheKey =
-    `${imdbId}_${season || ''}_${episode || ''}` +
+    `${imdbId}_${season || ""}_${episode || ""}` +
     `_${mainLang}_${transLang}_${mainSubId}_${transSubId}` +
-    `_${videoCacheFragment || ''}`;
+    `_${videoCacheFragment || ""}`;
   const cached = getSubtitle(cacheKey);
   if (cached) {
     debugServer.log(`Cache hit (in-instance): ${cacheKey}`);
@@ -900,15 +944,15 @@ async function generateDynamicSubtitle(
     // Fetch all subtitles
     const normalizedVideoParams = normalizeVideoParams(videoParams);
     const allSubtitles = await fetchAllSubtitles(
-      imdbId, 
-      type, 
-      season !== '0' ? season : null, 
-      episode !== '0' ? episode : null,
-      normalizedVideoParams
+      imdbId,
+      type,
+      season !== "0" ? season : null,
+      episode !== "0" ? episode : null,
+      normalizedVideoParams,
     );
 
     if (!allSubtitles) {
-      debugServer.warn('No subtitles found');
+      debugServer.warn("No subtitles found");
       return null;
     }
 
@@ -917,33 +961,32 @@ async function generateDynamicSubtitle(
     // then fall back to other candidates if the match rate is too low.
     const candidatePairs = generateCandidatePairs(allSubtitles, mainLang, transLang);
 
-    const requestedMain = allSubtitles.find(s => String(s.id) === String(mainSubId));
-    const requestedTrans = allSubtitles.find(s => String(s.id) === String(transSubId));
+    const requestedMain = allSubtitles.find((s) => String(s.id) === String(mainSubId));
+    const requestedTrans = allSubtitles.find((s) => String(s.id) === String(transSubId));
 
     let orderedPairs = candidatePairs;
     if (requestedMain && requestedTrans) {
       // Move the URL-requested pair to the front (or insert it if it
       // wasn't in the candidate list, e.g. addon was upgraded mid-cache).
-      const isSameGroup =
-        requestedMain.g === requestedTrans.g && requestedMain.g != null;
+      const isSameGroup = requestedMain.g === requestedTrans.g && requestedMain.g != null;
       const head = {
         main: requestedMain,
         trans: requestedTrans,
         sameGroup: isSameGroup,
         group: isSameGroup ? requestedMain.g : null,
-        source: 'requested'
+        source: "requested",
       };
       orderedPairs = [
         head,
         ...candidatePairs.filter(
-          p => !(String(p.main.id) === String(mainSubId) &&
-                 String(p.trans.id) === String(transSubId))
-        )
+          (p) =>
+            !(String(p.main.id) === String(mainSubId) && String(p.trans.id) === String(transSubId)),
+        ),
       ];
     } else {
       debugServer.warn(
-        'Requested specific pair not present in fresh subtitle list; ' +
-        'falling back to ranked candidates'
+        "Requested specific pair not present in fresh subtitle list; " +
+          "falling back to ranked candidates",
       );
     }
 
@@ -951,20 +994,20 @@ async function generateDynamicSubtitle(
 
     const best = await selectAndMergeBestPair(orderedPairs, mainLang, transLang);
     if (!best || !best.merged || best.merged.length === 0) {
-      debugServer.warn('No usable merged subtitle from any pair');
+      debugServer.warn("No usable merged subtitle from any pair");
       return null;
     }
 
     const srtContent = best.mergedSrt;
     debugServer.log(
       `Generated ${best.merged.length} merged subtitle entries ` +
-      `(matchRate=${(best.matchRate * 100).toFixed(1)}%, attempts=${best.attempts})`
+        `(matchRate=${(best.matchRate * 100).toFixed(1)}%, attempts=${best.attempts})`,
     );
 
     if (srtContent) storeSubtitle(cacheKey, srtContent);
     return srtContent;
   } catch (error) {
-    debugServer.error('Error generating dynamic subtitle:', sanitizeForLogging(error.message));
+    debugServer.error("Error generating dynamic subtitle:", sanitizeForLogging(error.message));
     return null;
   }
 }
@@ -986,6 +1029,8 @@ module.exports = {
     joinSubtitleLines,
     formatSrt,
     formatSrtSimple,
-    msToSrtTime
-  }
+    msToSrtTime,
+    toPinyin,
+    formatTripleCue,
+  },
 };
